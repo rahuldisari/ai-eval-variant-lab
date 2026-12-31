@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Eval & Variant Lab</title>
+  <style>
+    :root { --bg:#0b0f17; --card:#131a26; --text:#e6edf7; --muted:#93a4bc; --line:#243044; --warn:#f59e0b; --good:#22c55e; --bad:#ef4444; }
+    * { box-sizing: border-box; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .wrap { max-width: 960px; margin: 0 auto; display: grid; gap: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+    select, button, input { background: #0d131d; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+    button { cursor: pointer; font-weight: 600; }
+    .banner { border: 1px solid var(--warn); background: rgba(245,158,11,.12); color: #fde68a; padding: 12px 14px; border-radius: 10px; display: none; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); font-size: 14px; }
+    .good { color: var(--good); font-weight: 700; }
+    .bad { color: var(--bad); font-weight: 700; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin: 10px 0; }
+    label { display: flex; gap: 8px; align-items: center; font-size: 13px; background: #0d131d; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="row">
+      <div>
+        <h1 style="margin:0;font-size:22px;">AI Eval & Variant Lab</h1>
+        <div class="muted">One-knob diffing (N vs. N-1) + saturation detector (≥90% error in both runs)</div>
+      </div>
+      <div class="row">
+        <select id="presetSelect">
+          <option value="ost">OST Tree Evals</option>
+          <option value="rag">PDF-to-Quiz / RAG Evals</option>
+        </select>
+        <select id="variantSelect"></select>
+      </div>
+    </div>
+
+    <div id="saturationBanner" class="banner"></div>
+
+    <div class="card">
+      <div class="row">
+        <strong id="compareTitle">Diff</strong>
+        <span class="muted" id="knobText"></span>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Eval</th><th>Prev (N-1)</th><th>Current (N)</th><th>Delta</th><th>Status</th></tr>
+        </thead>
+        <tbody id="diffBody"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <strong>Log a Custom Variant (Local)</strong>
+      <div class="row" style="margin-top:10px;">
+        <input id="runId" placeholder="Run ID (e.g. v17-tight-schema)" style="flex:1;min-width:180px;" />
+        <input id="knobInput" placeholder="Knob changed (one thing)" style="flex:2;min-width:220px;" />
+      </div>
+      <div class="checks">
+        <label><input type="checkbox" class="errCheck" data-k="ballooning" /> Ballooning / truncation error</label>
+        <label><input type="checkbox" class="errCheck" data-k="grouping" /> Missed grouping / chunk drift</label>
+        <label><input type="checkbox" class="errCheck" data-k="framing" /> Weak framing / citation gap</label>
+        <label><input type="checkbox" class="errCheck" data-k="restaters" /> Parent-restater / hallucination</label>
+      </div>
+      <button id="addVariantBtn">Save Variant</button>
+    </div>
+  </div>
+
+  <script>
+    const EVAL_NAMES = {
+      ballooning: "Top-node ballooning / truncation",
+      grouping: "Grouping / chunking failure",
+      framing: "Framing / citation check",
+      restaters: "Parent-restater / grounding"
+    };
+    const PRESETS = {
+      ost: [
+        { id: "v0-baseline", knob: "Baseline OST pipeline", errors: { ballooning: 94, grouping: 72, framing: 68, restaters: 81 } },
+        { id: "v1-rules", knob: "Codify implicit grouping rules", errors: { ballooning: 91, grouping: 58, framing: 66, restaters: 79 } },
+        { id: "v2-cap", knob: "Cap first-layer opportunities", errors: { ballooning: 46, grouping: 61, framing: 74, restaters: 77 } },
+        { id: "v16-audit", knob: "Auditor pass + sub-grouping", errors: { ballooning: 24, grouping: 25, framing: 48, restaters: 18 } }
+      ],
+      rag: [
+        { id: "v0-baseline", knob: "Raw 16k char truncation", errors: { ballooning: 92, grouping: 64, framing: 55, restaters: 70 } },
+        { id: "v1-rules", knob: "Heading-aware chunking", errors: { ballooning: 90, grouping: 41, framing: 49, restaters: 52 } },
+        { id: "v16-audit", knob: "Citation span verifier + cache", errors: { ballooning: 19, grouping: 14, framing: 22, restaters: 15 } }
+      ]
+    };
+    let state = { preset: "ost", idx: 3, custom: { ost: [], rag: [] } };
+    const presetSelect = document.getElementById("presetSelect");
+    const variantSelect = document.getElementById("variantSelect");
+    const diffBody = document.getElementById("diffBody");
+    const banner = document.getElementById("saturationBanner");
+
+    function runs() { return [...PRESETS[state.preset], ...state.custom[state.preset]]; }
+
+    function render() {
+      const list = runs();
+      variantSelect.innerHTML = list.map((r, i) => `<option value="${i}" ${i===state.idx?"selected":""}>${r.id}</option>`).join("");
+      const curr = list[state.idx] || list[0];
+      const prev = list[Math.max(0, state.idx - 1)];
+      document.getElementById("compareTitle").textContent = `${prev.id} → ${curr.id}`;
+      document.getElementById("knobText").textContent = `Knob: ${curr.knob}`;
+
+      const saturated = [];
+      diffBody.innerHTML = Object.keys(EVAL_NAMES).map(k => {
+        const p = prev.errors[k], c = curr.errors[k], d = c - p;
+        if (p >= 90 && c >= 90) saturated.push(EVAL_NAMES[k]);
+        const cls = d < 0 ? "good" : d > 0 ? "bad" : "muted";
+        const sign = d > 0 ? `+${d}%` : `${d}%`;
+        const status = (p >= 90 && c >= 90) ? "Saturated (recalibrate)" : d < 0 ? "Improved" : d > 0 ? "Regressed" : "Flat";
+        return `<tr><td>${EVAL_NAMES[k]}</td><td>${p}%</td><td>${c}%</td><td class="${cls}">${sign}</td><td>${status}</td></tr>`;
+      }).join("");
+
+      if (saturated.length) {
+        banner.style.display = "block";
+        banner.textContent = `Saturation warning (≥90% in both runs): ${saturated.join(", ")}. Narrow the rubric before trusting deltas.`;
+      } else {
+        banner.style.display = "none";
+      }
+    }
+
+    presetSelect.onchange = () => { state.preset = presetSelect.value; state.idx = runs().length - 1; render(); };
+    variantSelect.onchange = () => { state.idx = Number(variantSelect.value); render(); };
+    document.getElementById("addVariantBtn").onclick = () => {
+      const id = document.getElementById("runId").value.trim() || `v${runs().length}-custom`;
+      const knob = document.getElementById("knobInput").value.trim() || "Manual rubric log";
+      const prev = runs()[runs().length - 1].errors;
+      const errors = {};
+      document.querySelectorAll(".errCheck").forEach(cb => {
+        const k = cb.dataset.k;
+        errors[k] = cb.checked ? Math.min(98, prev[k] + 8) : Math.max(8, prev[k] - 14);
+        cb.checked = false;
+      });
+      state.custom[state.preset].push({ id, knob, errors });
+      state.idx = runs().length - 1;
+      render();
+    };
+    render();
+  </script>
+</body>
+</html>

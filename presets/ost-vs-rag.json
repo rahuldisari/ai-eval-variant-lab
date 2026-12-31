@@ -1,0 +1,19 @@
+{
+  "ost": {
+    "label": "OST Tree Evals",
+    "runs": [
+      { "id": "v0-baseline", "knob": "Baseline OST pipeline", "errors": { "ballooning": 94, "grouping": 72, "framing": 68, "restaters": 81 } },
+      { "id": "v1-rules", "knob": "Codify implicit grouping rules", "errors": { "ballooning": 91, "grouping": 58, "framing": 66, "restaters": 79 } },
+      { "id": "v2-cap", "knob": "Cap first-layer opportunities", "errors": { "ballooning": 46, "grouping": 61, "framing": 74, "restaters": 77 } },
+      { "id": "v16-audit", "knob": "Auditor pass + sub-grouping", "errors": { "ballooning": 24, "grouping": 25, "framing": 48, "restaters": 18 } }
+    ]
+  },
+  "rag": {
+    "label": "PDF-to-Quiz / RAG Evals",
+    "runs": [
+      { "id": "v0-baseline", "knob": "Raw 16k char truncation", "errors": { "ballooning": 92, "grouping": 64, "framing": 55, "restaters": 70 } },
+      { "id": "v1-rules", "knob": "Heading-aware chunking", "errors": { "ballooning": 90, "grouping": 41, "framing": 49, "restaters": 52 } },
+      { "id": "v16-audit", "knob": "Citation span verifier + cache", "errors": { "ballooning": 19, "grouping": 14, "framing": 22, "restaters": 15 } }
+    ]
+  }
+}
